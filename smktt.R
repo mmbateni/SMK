@@ -192,7 +192,30 @@ smktt <- function(datain, alpha, wantplot = 0, StartSeason = 1) {
 
   # ---- Significance tests ----
   z_stat  <- if (Sigmas > 0) ss / Sigmas else 0
-  p_value <- 2 * pnorm(-abs(z_stat))
+  # As in sktt.m: a corrected score of zero is tested as S = 1, so that the
+  # p-value is not 1. z, Ss and tau are not changed.
+  two_sided <- function(score, sigma) {
+    if (sigma > 0) 2 * pnorm(-abs(score) / sigma) else 1
+  }
+  p_value <- two_sided(if (ss == 0) 1 else ss, Sigmas)
+  if (ss == 0 && Sigmas > 0) {
+    cat(sprintf("\nSMKTT Message: corrected S = 0. p-value computed with S = 1; report as p > %.5f.\n",
+                p_value))
+  }
+
+  # Significance flag, based on the p-value that assumes independent seasons.
+  h <- as.integer(Sigmas > 0 && p_value <= alpha)
+
+  # McBride (2000) retest for a significant trend with a zero Sen's slope:
+  # recompute with the variance that ignores ties. The result is only printed;
+  # p_value and h are not changed.
+  if (h == 1L && isTRUE(Sens == 0)) {
+    p_retest <- two_sided(ss, nSigmas)
+    cat("\nSMKTT Message: significant seasonal trend with Sen's slope = 0.")
+    cat(sprintf("\n              Retested without tie corrections: p = %.5f, %s.\n",
+                p_retest,
+                if (p_retest <= alpha) "still significant" else "not significant"))
+  }
 
   # Use the same cells, counts and missing-data policy as the seasonal tests.
   p_serial <- .smk_serial_p(X, SumVars, ss)
@@ -237,6 +260,7 @@ smktt <- function(datain, alpha, wantplot = 0, StartSeason = 1) {
     Sens           = Sens,          # median of all within-season pairwise slopes
     z              = z_stat,        # standardised Z statistic
     p_value        = p_value,       # two-tailed p-value
+    h              = h,             # 1 if p_value <= alpha, otherwise 0
     p_serial       = p_serial,      # serial-correlation-adjusted p-value
     p_homogeneity  = p_homogeneity, # p-value for between-season trend homogeneity
     chi_sq         = chi_sq,        # chi-square statistic for homogeneity test
