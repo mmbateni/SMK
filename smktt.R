@@ -177,14 +177,18 @@ smktt <- function(datain, alpha, wantplot = 0, StartSeason = 1) {
   }
 
   # ---- Test for homogeneity of trends across seasons ----
-  # Chi-square statistic (Hirsch & Slack 1984):
-  #   chi2 = sum(S_i^2 / Var_i) - (sum S_i)^2 / sum(Var_i)
-  # Under H0 of a homogeneous trend, chi2 ~ chi^2(NumOfSeasons - 1).
-  safe_vars     <- pmax(vars, 1e-10)
-  chi_sq        <- sum(S^2 / safe_vars) - Ss^2 / max(sum(vars), 1e-10)
-  chi_df        <- NumOfSeasons - 1
-  p_homogeneity <- if (chi_df > 0) pchisq(chi_sq, df = chi_df,
-                                           lower.tail = FALSE) else NA_real_
+  # van Belle & Hughes (1984):
+  #   Z_i  = S_i / sqrt(Var_i)        (no continuity correction)
+  #   chi2 = sum(Z_i^2) - K * mean(Z)^2
+  # K counts the seasons with a positive variance. If the K seasons are
+  # independent and homogeneous, chi2 is approximately chi^2(K - 1).
+  valid <- vars > 0
+  z_seasons <- S[valid] / sqrt(vars[valid])
+  K <- length(z_seasons)
+  chi_df <- K - 1
+  chi_sq <- if (K > 1) sum((z_seasons - mean(z_seasons))^2) else NA_real_
+  p_homogeneity <- if (K > 1) pchisq(chi_sq, df = chi_df,
+                                     lower.tail = FALSE) else NA_real_
 
   # ---- Significance tests ----
   z_stat  <- if (Sigmas > 0) ss / Sigmas else 0
