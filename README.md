@@ -94,19 +94,32 @@ Main function implementing the full Seasonal Mann-Kendall Trend Test pipeline.
 1. Seasons are reindexed if `StartSeason != 1`
 2. Multiple observations per season-year are collapsed to their median
 3. Per-season Mann-Kendall S statistics and variances are computed via `ktaub`
-4. Seasonal statistics are aggregated: combined S, tau-b, Sen's slope
+4. S and tau-b are combined across seasons. Sen's slope is the median of all within-season pairwise slopes.
 5. A **continuity correction** is applied when n < 10 years (S adjusted by ±1)
 6. Serial correlation adjustment is applied via `serialAdjusted`
 7. Final p-value and trend direction are returned
 
 **Key outputs (returned list):**
 - `tau_b` / `tau` — Overall Kendall's tau-b and tau statistics
-- `sen_slope` — Overall Sen's slope (trend per unit time)
+- `Sens` — Pooled seasonal Sen's slope, in value units per year
 - `p_value` — Adjusted significance (two-tailed)
 - `S` — Combined Mann-Kendall S statistic
 - `sigma` — Standard deviation of S
 
-> **Note:** `smktt.R` contains placeholder stubs for `ktaub` and `serialAdjusted` inside the function body. For the full pipeline to run, these stubs must be replaced with calls to (or sourced implementations of) `ktaub.R` and `serialAdjusted.R`.
+#### How `smktt()` computes `Sens`
+
+For each pair of distinct years in the same season, divide the change in value
+by the elapsed years. Pool the slopes across seasons, retaining repeated and
+zero slopes, and take one median (Hirsch, Slack & Smith, 1982, p. 117).
+Earlier versions took the median of the season-specific medians.
+
+Two observed years in a season yield one slope even though the hypothesis
+test requires three observations for that season. A singleton contributes no
+slope. If there are no valid pairs, `Sens` is `NA_real_`.
+
+The helper inside `smktt.R` supplies the individual slopes. The standalone
+`ktaub(x, y)` returns a single `sen_slope` for its input vectors.
+Run `source("tests/test-sens.R")` from the repository root to check the estimator.
 
 ---
 
@@ -145,7 +158,6 @@ result <- smktt(datain = my_data, alpha = 0.05, wantplot = 0, StartSeason = 10)
 ## Known Limitations & Notes
 
 - **No NA support:** `ktaub` stops on missing values. Rows with `NA` should be removed before calling `smktt`.
-- **Stub functions in `smktt.R`:** The inner `ktaub` and `serialAdjusted` definitions inside `smktt.R` are empty stubs — the full implementations from `ktaub.R` and `serialAdjusted.R` must be sourced separately or pasted in for the code to execute end-to-end.
 - **Tie correction:** `ktaub.R` uses a simplified tie correction (`sum(duplicated(...))`) rather than the full tie-group adjustment formula. Results may differ slightly from reference implementations (e.g., `Kendall::MannKendall`) for datasets with many ties.
 - **Small-sample correction:** A continuity correction (S ± 1) is automatically applied when fewer than 10 years of data are present for any season.
 - **Plot functionality:** The `wantplot` parameter is parsed but the plotting code is not fully implemented in the provided version.
@@ -154,6 +166,7 @@ result <- smktt(datain = my_data, alpha = 0.05, wantplot = 0, StartSeason = 10)
 
 ## References
 
+- Hirsch, R.M., Slack, J.R., & Smith, R.A. (1982). [Techniques of trend analysis for monthly water quality data](https://doi.org/10.1029/WR018i001p00107). *Water Resources Research*, 18(1), 107–121.
 - Hirsch, R.M., & Slack, J.R. (1984). A nonparametric trend test for seasonal data with serial dependence. *Water Resources Research*, 20(6), 727–732.
 - Sen, P.K. (1968). Estimates of the regression coefficient based on Kendall's tau. *Journal of the American Statistical Association*, 63(324), 1379–1389.
 - Mann, H.B. (1945). Nonparametric tests against trend. *Econometrica*, 13(3), 245–259.

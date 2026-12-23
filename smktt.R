@@ -76,7 +76,7 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
   # ===========================================================================
   # ktaub (embedded, full implementation)
   #
-  # Computes Kendall's tau-b, Sen's slope, S statistic, and variance of S for
+  # Computes Kendall's tau-b, pairwise slopes, S statistic, and variance of S for
   # a single season's data matrix (columns: year, season, value).
   #
   # Fix applied vs. stub: complete implementation replacing the empty body.
@@ -91,12 +91,14 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
 
     if (n < 2) {
       return(list(S = 0, D = 1, Dall = 1, var = 0, nvar = 0,
-                  tau_b = 0, sen = NA_real_))
+                  tau_b = 0, slopes = numeric(0)))
     }
 
     npairs     <- n * (n - 1) / 2
     concordant <- 0L
     discordant <- 0L
+    slopes     <- numeric(npairs)
+    n_slopes   <- 0
 
     for (i in 1:(n - 1)) {
       for (j in (i + 1):n) {
@@ -104,6 +106,13 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
         if (!is.na(dy)) {
           if      (dy > 0) concordant <- concordant + 1L
           else if (dy < 0) discordant <- discordant + 1L
+
+          # Keep every defined slope, including repeated and zero slopes.
+          dx <- x[j] - x[i]
+          if (dx != 0) {
+            n_slopes <- n_slopes + 1
+            slopes[n_slopes] <- dy / dx
+          }
         }
       }
     }
@@ -145,18 +154,9 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
     # Naive variance (no tie corrections) — used for comparison
     nvarS <- n * (n - 1) * (2 * n + 5) / 18
 
-    # Sen's slope: median of all pairwise slopes (skip pairs with same x)
-    slopes <- numeric(0)
-    for (i in 1:(n - 1)) {
-      for (j in (i + 1):n) {
-        dx <- x[j] - x[i]
-        if (dx != 0) slopes <- c(slopes, (y[j] - y[i]) / dx)
-      }
-    }
-    sen_slope <- if (length(slopes) > 0) median(slopes, na.rm = TRUE) else NA_real_
-
+    length(slopes) <- n_slopes
     list(S = S, D = D, Dall = Dall, var = varS, nvar = nvarS,
-         tau_b = tau_b, sen = sen_slope)
+         tau_b = tau_b, slopes = slopes)
   }
 
   # ===========================================================================
@@ -276,7 +276,7 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
   Dall_vec  <- numeric(NumOfSeasons)
   vars_vec  <- numeric(NumOfSeasons)
   nvars_vec <- numeric(NumOfSeasons)
-  sens_vec  <- numeric(NumOfSeasons)
+  slopes_by_season <- vector("list", NumOfSeasons)
   minn      <- nyears   # will track the minimum number of years across seasons
 
   for (ii in seq_len(NumOfSeasons)) {
@@ -285,24 +285,25 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
 
     if (ns < minn) minn <- ns      # track minimum sample size across seasons
 
+    # Two distinct years define one slope even if the test skips the season.
+    res <- ktaub(data_s, alpha)
+    slopes_by_season[[ii]] <- res$slopes
+
     if (ns < 3) {
-      # Too few observations to compute meaningful statistics
+      # Preserve the existing minimum sample size for the test statistics.
       S_vec[ii]     <- 0
       D_vec[ii]     <- 1
       Dall_vec[ii]  <- 1
       vars_vec[ii]  <- 0
       nvars_vec[ii] <- 0
-      sens_vec[ii]  <- NA_real_
       next
     }
 
-    res           <- ktaub(data_s, alpha)
     S_vec[ii]     <- res$S
     D_vec[ii]     <- res$D
     Dall_vec[ii]  <- res$Dall
     vars_vec[ii]  <- res$var
     nvars_vec[ii] <- res$nvar
-    sens_vec[ii]  <- res$sen
   }
 
   S     <- S_vec
@@ -310,7 +311,10 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
   Dall  <- Dall_vec
   vars  <- vars_vec
   nvars <- nvars_vec
-  sens  <- sens_vec
+
+  # Hirsch, Slack & Smith (1982, p. 117): one median over all within-season pairs.
+  slopes <- unlist(slopes_by_season, use.names = FALSE)
+  Sens <- if (length(slopes) > 0L) median(slopes) else NA_real_
 
   # Aggregate statistics across all seasons
   Ss      <- sum(S)
@@ -318,7 +322,6 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
   tausea  <- sum(S) / sum(Dall)
   Sigmas  <- sqrt(sum(vars))
   nSigmas <- sqrt(sum(nvars))
-  Sens    <- median(sens, na.rm = TRUE)
   SumVars <- sum(vars)
 
   # Continuity correction (applied when fewest-data season has < 10 years)
@@ -400,7 +403,7 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
     S_seasons      = S,             # per-season S statistics
     tau_b          = taubsea,       # Kendall's tau-b (with tie correction)
     tau            = tausea,        # Kendall's tau (no tie correction)
-    Sens           = Sens,          # Sen's slope (median across all seasons)
+    Sens           = Sens,          # median of all within-season pairwise slopes
     z              = z_stat,        # standardised Z statistic
     p_value        = p_value,       # two-tailed p-value
     p_serial       = p_serial,      # serial-correlation-adjusted p-value
