@@ -18,7 +18,7 @@ A collection of R functions implementing the **Seasonal Mann-Kendall Trend Test*
 
 The **Mann-Kendall test** is a non-parametric rank-based test for detecting monotonic trends in time series. The **Seasonal** variant (SMKTT) extends it to data collected at multiple times per year (months, quarters, etc.), computing a test statistic across all seasons jointly.
 
-When seasons are serially correlated (i.e., measurements in one season influence another), the standard variance estimate is inflated, leading to false positives. The `serialAdjusted` function corrects for this using a covariance adjustment, following the methodology of **Hirsch & Slack (1984)** and related literature.
+Dependence between seasons can increase or decrease the variance of the combined statistic. The serial adjustment adds the covariances between seasonal scores following **Hirsch & Slack (1984)**.
 
 ---
 
@@ -60,21 +60,28 @@ result <- ktaub(x, y)
 
 Adjusts the p-value of the seasonal Mann-Kendall statistic to account for serial correlation between seasons using a rank-based covariance correction.
 
-**Requires:** `matrixStats` package
+Supply the following inputs for the same set of observations.
 
-**Parameters:**
 - `data` — A matrix/data frame with columns: `[year, season, value]`
-- `SumVars` — Sum of per-season variances (from individual Mann-Kendall tests)
-- `ss` — The seasonal Mann-Kendall S statistic (use `0` to test at S=1)
-- `alpha` — Significance level (e.g., `0.05`)
+- `SumVars` — Sum of seasonal score variances for seasons with at least three observed years
+- `ss` — Combined S after any continuity correction. The serial test uses a score of 1 when `ss` is zero.
+- `alpha` — Retained for compatibility. The returned p-value does not depend on the significance threshold.
 
-**Returns:** Adjusted two-tailed p-value (`sigAdj`) as a numeric scalar.
+The function returns the two-sided adjusted p-value. If the adjusted variance is zero, it returns `NA_real_`. A negative variance beyond rounding tolerance also triggers a warning.
 
-**Method:** Computes inter-season covariances from upper-triangular sign matrices and rank-based statistics, then modifies the total variance before computing the normal approximation p-value.
+#### Ranks and missing observations
+
+Both `smktt()` and `serialAdjusted()` use a year-by-season matrix. Each column is ranked **across years within that season**, with average ranks for ties. For a season with $n$ observed years, a missing cell receives the mid-rank $(n+1)/2$ for the covariance calculation only. Its centred rank is zero. A year pair with a missing endpoint contributes no sign in that season.
+
+For example, the observations `c(0, NA, 2, 4)` have observed ranks `1, 2, 3`. The covariance calculation uses `c(1, 2, 2, 3)`. The measured zero participates in both the ranks and the trend test.
+
+An omitted year–season row, `NA` and `NaN` have the same effect. Repeated measurements in a cell are reduced to the median of the observed values. Only observed cells enter the seasonal scores and Sen's slope. A season needs at least three observed years to contribute to the covariance.
+
+The adjustment uses $O(KY^2)$ time and $O(KY)$ working memory for $K$ seasons and $Y$ distinct observed years. It processes one earlier year at a time. The separate Sen's slope calculation retains all within-season slopes.
 
 ---
 
-### `smktt(datain, alpha, wantplot, StartSeason = 1)`
+### `smktt(datain, alpha, wantplot = 0, StartSeason = 1)`
 
 **File:** `smktt.R`
 
@@ -86,25 +93,22 @@ Main function implementing the full Seasonal Mann-Kendall Trend Test pipeline.
 - `wantplot` — Integer flag; set to `1` to generate a plot, `0` to suppress
 - `StartSeason` — Integer indicating which season to treat as the first (default: `1`). Useful when, e.g., a water year starts in October (season 10)
 
-**Internal helper functions:**
-- `AdjustSeasons(datain, startSeason)` — Reorders seasons so the analysis year starts at `StartSeason`; calls `seasonAverage`
-- `seasonAverage(datain)` — Aggregates multiple observations per season-year using the **median**, producing one value per season per year
-
 **Processing pipeline:**
 1. Seasons are reindexed if `StartSeason != 1`
 2. Multiple observations per season-year are collapsed to their median
 3. Per-season Mann-Kendall S statistics and variances are computed via `ktaub`
 4. S and tau-b are combined across seasons. Sen's slope is the median of all within-season pairwise slopes.
 5. A **continuity correction** is applied when n < 10 years (S adjusted by ±1)
-6. Serial correlation adjustment is applied via `serialAdjusted`
+6. The shared covariance calculation adjusts the variance of the combined S
 7. Final p-value and trend direction are returned
 
 **Key outputs (returned list):**
 - `tau_b` / `tau` — Overall Kendall's tau-b and tau statistics
 - `Sens` — Pooled seasonal Sen's slope, in value units per year
-- `p_value` — Adjusted significance (two-tailed)
-- `S` — Combined Mann-Kendall S statistic
-- `sigma` — Standard deviation of S
+- `p_value` — Two-sided p-value assuming independent seasons
+- `p_serial` — Two-sided p-value accounting for covariance between seasons
+- `Ss` — Combined Mann-Kendall S statistic before continuity correction
+- `Sigmas` — Standard deviation of S assuming independent seasons
 
 #### How `smktt()` computes `Sens`
 
@@ -125,13 +129,13 @@ Run `source("tests/test-sens.R")` from the repository root to check the estimato
 
 ## Dependencies
 
-| Package | Used in | Purpose |
-|---------|---------|---------|
-| `matrixStats` | `serialAdjusted.R` | `rowRanks()` for rank-based covariance computation |
+Only a standard R installation is required. Keep `smktt.R` and `serialAdjusted.R` in the same directory. Sourcing `smktt.R` loads the shared covariance code automatically.
 
-Install with:
+Run both regression tests from the repository root.
+
 ```r
-install.packages("matrixStats")
+source("tests/test-sens.R")
+source("tests/test-serial.R")
 ```
 
 ---
@@ -139,13 +143,15 @@ install.packages("matrixStats")
 ## Usage
 
 ```r
-source("ktaub.R")
-source("serialAdjusted.R")
 source("smktt.R")
 
-# Example: monthly streamflow data
-# datain columns: year, month (1–12), value
-result <- smktt(datain = my_data, alpha = 0.05, wantplot = 0, StartSeason = 1)
+my_data <- data.frame(
+  year = rep(2001:2004, 2),
+  month = rep(c(1, 10), each = 4),
+  value = c(0, NA, 2, 4, 1, 3, 3, NA)
+)
+result <- smktt(my_data, alpha = 0.05)
+result$p_serial  # 0.1982564
 ```
 
 To start the analysis year in October (hydrological year):
@@ -157,10 +163,8 @@ result <- smktt(datain = my_data, alpha = 0.05, wantplot = 0, StartSeason = 10)
 
 ## Known Limitations & Notes
 
-- **No NA support:** `ktaub` stops on missing values. Rows with `NA` should be removed before calling `smktt`.
-- **Tie correction:** `ktaub.R` uses a simplified tie correction (`sum(duplicated(...))`) rather than the full tie-group adjustment formula. Results may differ slightly from reference implementations (e.g., `Kendall::MannKendall`) for datasets with many ties.
+- Year and season identifiers must be finite integers, with seasons numbered from 1. At least one measurement must be observed. The standalone `ktaub(x, y)` still requires complete vectors.
 - **Small-sample correction:** A continuity correction (S ± 1) is automatically applied when fewer than 10 years of data are present for any season.
-- **Plot functionality:** The `wantplot` parameter is parsed but the plotting code is not fully implemented in the provided version.
 
 ---
 

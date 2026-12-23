@@ -1,89 +1,33 @@
-smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
-
-  # ===========================================================================
-  # AdjustSeasons: re-index season numbers so that StartSeason becomes 1
-  # ===========================================================================
-  AdjustSeasons <- function(datain, startSeason) {
-    if (startSeason != 1) {
-      season  <- unique(datain[, 2])
-      maxseas <- max(season)
-      delta   <- maxseas - startSeason + 1
-      seasL   <- datain[, 2] <  startSeason
-      seasU   <- datain[, 2] >= startSeason
-      datain[seasU, 2] <- datain[seasU, 2] - (startSeason - 1)
-      datain[seasL, 2] <- datain[seasL, 2] + delta
-      datain[seasU, 1] <- datain[seasU, 1] + 1
-    }
-    datain <- seasonAverage(datain)
-    return(datain)
+# Load the shared implementation relative to this script, including when
+# source("path/to/smktt.R") is called from another working directory.
+local({
+  directory <- "."
+  for (i in rev(seq_len(sys.nframe()))) {
+    frame <- sys.frame(i)
+    if (identical(sys.function(i), base::source)) {
+      path <- frame$ofile
+    } else if (identical(sys.function(i), base::sys.source)) {
+      path <- frame$file
+    } else next
+    if (is.character(path) && !isTRUE(frame$chdir)) directory <- dirname(path)
+    break
   }
+  sys.source(file.path(directory, "serialAdjusted.R"), envir = parent.env(environment()))
+})
 
-  # ===========================================================================
-  # seasonAverage: collapse multiple observations in the same year-season cell
-  #                to their median
-  # ===========================================================================
-  seasonAverage <- function(datain) {
-    dte   <- as.Date(paste(datain[, 1], datain[, 2], "01", sep = "-"))
-    data  <- cbind(dte, datain)
-    n     <- nrow(data)
-    sumobs <- NULL
-    data2  <- matrix(0, nrow = length(unique(data[, 1])), ncol = 4)
-    cnt    <- 2
-    cntavg <- 0
+smktt <- function(datain, alpha, wantplot = 0, StartSeason = 1) {
+  X <- .smk_grid(datain, StartSeason)
+  years <- as.numeric(rownames(X))
+  Seasons <- as.numeric(colnames(X))
+  NumOfSeasons <- length(Seasons)
+  nyears <- max(years) - min(years) + 1
 
-    if (data[2, 1] != data[1, 1]) {
-      cntavg        <- cntavg + 1
-      data2[cntavg, ] <- data[1, ]
-    } else {
-      sumobs <- data[1, 4]
-      data2  <- matrix(0, nrow = 0, ncol = 4)
-    }
+  # Each column is already sorted by year. Retain actual years for Sen slopes.
+  cells <- which(!is.na(X), arr.ind = TRUE)
+  datain <- cbind(year = years[cells[, 1]], season = Seasons[cells[, 2]],
+                  value = X[cells])
 
-    while (cnt < n) {
-      if (data[cnt, 1] == data[cnt + 1, 1]) {
-        sumobs <- c(sumobs, data[cnt, 4])
-        fl     <- 1
-      } else if ((data[cnt, 1] != data[cnt + 1, 1]) &&
-                 (data[cnt, 1] == data[cnt - 1, 1])) {
-        sumobs <- c(sumobs, data[cnt, 4])
-        fl     <- 0
-      } else {
-        sumobs <- data[cnt, 4]
-        fl     <- 0
-      }
-      obsavg <- median(sumobs)
-      if (fl == 0) {
-        cntavg          <- cntavg + 1
-        data2[cntavg, ] <- c(data[cnt, 1:3], obsavg)
-        sumobs          <- NULL
-      }
-      cnt <- cnt + 1
-    }
-
-    if (data[cnt, 1] == data[cnt - 1, 1]) {
-      sumobs <- c(sumobs, data[cnt, 4])
-    } else {
-      sumobs <- data[cnt, 4]
-    }
-
-    obsavg          <- median(sumobs)
-    cntavg          <- cntavg + 1
-    data2[cntavg, ] <- c(data[cnt, 1:3], obsavg)
-    datain          <- data2[, 2:4]
-    return(datain)
-  }
-
-  # ===========================================================================
-  # ktaub (embedded, full implementation)
-  #
-  # Computes Kendall's tau-b, pairwise slopes, S statistic, and variance of S for
-  # a single season's data matrix (columns: year, season, value).
-  #
-  # Fix applied vs. stub: complete implementation replacing the empty body.
-  # Fix applied vs. standalone ktaub.R: uses the correct group-based tie
-  # correction  sum(t_i*(t_i-1)/2)  instead of  sum(duplicated()),  which
-  # under-counts ties in groups of size >= 3 and yields inaccurate tau-b.
-  # ===========================================================================
+  # Kendall statistics and all pairwise slopes for one season.
   ktaub <- function(data, alpha) {
     x <- data[, 1]   # years
     y <- data[, 3]   # observed values
@@ -159,117 +103,6 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
          tau_b = tau_b, slopes = slopes)
   }
 
-  # ===========================================================================
-  # serialAdjusted (embedded, full implementation)
-  #
-  # Computes the serial-correlation-adjusted p-value using the Hirsch & Slack
-  # (1984) approach.
-  #
-  # Fixes applied vs. stub:
-  #   1. Complete implementation replacing the empty body.
-  #   2. Added triu() helper — base R has no such function.
-  #   3. Fixed rowRanks() call: 'preserve' is not a valid argument;
-  #      correct argument is preserveShape = TRUE.
-  #   4. Fixed R2 sweep: original used sweep(matrix(ncol(X), nrow=nyr), 2, Ravg)
-  #      which applies margin-2 sweep to a single-column matrix — wrong shape.
-  #      Replaced with sweep(R, 1, Ravg) to centre each row by its mean rank.
-  # ===========================================================================
-  serialAdjusted <- function(data, SumVars, ss, alpha) {
-    library(matrixStats)
-
-    # Build year × season matrix
-    years   <- sort(unique(data[, 1]))
-    seasons <- sort(unique(data[, 2]))
-    nyr     <- length(years)
-    nsea    <- length(seasons)
-
-    X <- matrix(NA_real_, nrow = nyr, ncol = nsea)
-    rownames(X) <- as.character(years)
-    colnames(X) <- as.character(seasons)
-    for (k in seq_len(nrow(data))) {
-      ri        <- which(years   == data[k, 1])
-      ci        <- which(seasons == data[k, 2])
-      X[ri, ci] <- data[k, 3]
-    }
-    X[is.na(X)] <- 0
-
-    # triu: creates an (nyr-1) × (nyr-1) upper-triangular matrix from a
-    # length-nyr vector v for pairwise cross-year sign comparisons.
-    #   k=0: M[g,h] = v[g]   for h >= g   (value at earlier year g)
-    #   k=1: M[g,h] = v[h+1] for h >= g   (value at later year h+1)
-    # => sign(triu(v,1) - triu(v,0))[g,h] = sign(v[h+1] - v[g])
-    triu <- function(v, k = 0L) {
-      m <- length(v) - 1L
-      M <- matrix(0, nrow = m, ncol = m)
-      for (g in seq_len(m)) {
-        for (h in g:m) {
-          M[g, h] <- if (k == 0L) v[g] else v[h + 1L]
-        }
-      }
-      M
-    }
-
-    # B[g,h] = sum over seasons of sign(X[h+1, s] - X[g, s])
-    B <- matrix(0, nrow = nyr - 1, ncol = nyr - 1)
-    for (i in seq_len(nsea)) {
-      A           <- sign(triu(X[, i], 1L) - triu(X[, i], 0L))
-      A[is.na(A)] <- 0
-      B           <- B + A
-    }
-
-    R           <- matrixStats::rowRanks(X, preserveShape = TRUE,
-                                         ties.method = "average")
-    R[is.na(R)] <- 0
-
-    # Centre ranks by row mean; RR = sum of squared centred ranks
-    Ravg  <- rowMeans(R, na.rm = TRUE)
-    R_dev <- sweep(R, 1L, Ravg, FUN = "-")
-    RR    <- sum(R_dev^2, na.rm = TRUE)
-
-    ng   <- colSums(X != 0)
-    ngh  <- sum(ng + 1)
-    ngh2 <- sum((ng + 1)^2)
-
-    var_s    <- sum(B^2 - (B != 0))
-    var_R    <- ngh^2 - ngh2
-    n        <- nyr
-
-    sigma_gh <- (var_s + 4 * RR - n * var_R) / 3
-    VarSmod  <- SumVars + sigma_gh
-    sigmaMod <- sqrt(abs(VarSmod))
-
-    if (ss == 0) {
-      sigAdj <- pnorm(abs(1 / sigmaMod), lower.tail = FALSE) * 2
-    } else {
-      sigAdj <- pnorm(abs(ss / sigmaMod), lower.tail = FALSE) * 2
-    }
-
-    return(sigAdj)
-  }
-
-  # ===========================================================================
-  # Main body
-  # ===========================================================================
-
-  datain <- AdjustSeasons(datain, StartSeason)
-  m      <- nrow(datain)
-  n_cols <- ncol(datain)
-
-  # Use missing() instead of exists() — wantplot is a formal argument, so
-  # exists("wantplot") is always TRUE inside the function body.
-  if (missing(wantplot)) wantplot <- 0
-
-  if (n_cols >= 3) {
-    sorteds <- datain[order(datain[, 1], datain[, 2]), , drop = FALSE]
-    Seasons <- sort(unique(datain[, 2]))
-  } else {
-    stop("There is a problem in the structure of the input data.")
-  }
-
-  NumOfSeasons <- length(Seasons)
-  nyears       <- max(datain[, 1]) - min(datain[, 1]) + 1
-  baseyear     <- min(datain[, 1]) - 1   # kept for potential downstream use
-
   # Initialise per-season accumulation vectors
   S_vec     <- numeric(NumOfSeasons)
   D_vec     <- numeric(NumOfSeasons)
@@ -280,7 +113,7 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
   minn      <- nyears   # will track the minimum number of years across seasons
 
   for (ii in seq_len(NumOfSeasons)) {
-    data_s <- sorteds[sorteds[, 2] == Seasons[ii], , drop = FALSE]
+    data_s <- datain[datain[, 2] == Seasons[ii], , drop = FALSE]
     ns     <- nrow(data_s)         # number of years with data for this season
 
     if (ns < minn) minn <- ns      # track minimum sample size across seasons
@@ -357,14 +190,8 @@ smktt <- function(datain, alpha, wantplot, StartSeason = 1) {
   z_stat  <- if (Sigmas > 0) ss / Sigmas else 0
   p_value <- 2 * pnorm(-abs(z_stat))
 
-  # Serial-correlation-adjusted p-value (wrapped so a failure does not abort)
-  p_serial <- tryCatch(
-    serialAdjusted(datain, SumVars, ss, alpha),
-    error = function(e) {
-      warning("serialAdjusted: ", conditionMessage(e))
-      NA_real_
-    }
-  )
+  # Use the same cells, counts and missing-data policy as the seasonal tests.
+  p_serial <- .smk_serial_p(X, SumVars, ss)
 
   # ---- Optional trend plot ----
   # wantplot = 1 draws the annual-median time series with the Sen's slope line.
